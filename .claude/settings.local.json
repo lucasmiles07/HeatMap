@@ -1,0 +1,20 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(xcodebuild -version)",
+      "Bash(swift --version)",
+      "Bash(xcrun simctl *)",
+      "Bash(xcode-select -p)",
+      "Read(//Applications/**)",
+      "Bash(xcodegen generate *)",
+      "Bash(xcodebuild -project Heatspot.xcodeproj -scheme Heatspot -destination 'generic/platform=iOS Simulator' -configuration Debug build)",
+      "Bash(/usr/libexec/PlistBuddy -c 'Print :GOOGLE_MAPS_API_KEY' __TRACKED_VAR__/Secrets.plist)",
+      "Bash(xcodebuild -project Heatspot.xcodeproj -scheme Heatspot -destination 'id=117FA8BD-FFF5-4FEF-9EC6-AF4B3A3BA643' -configuration Debug -derivedDataPath /tmp/heatspot-dd build)",
+      "Bash(sleep 6 && xcrun simctl io 117FA8BD-FFF5-4FEF-9EC6-AF4B3A3BA643 screenshot /tmp/heatspot-shot1.png && echo \"captured\" && ls -la /tmp/heatspot-shot1.png)",
+      "Bash(echo \"=== 1\\) places \\(expect 6 real places\\) ===\")",
+      "Bash(curl -s 'https://mcqahavnuwxeiiwsnndz.supabase.co/rest/v1/places?select=name,region&order=name' -H 'apikey: sb_publishable_Mdzyg_tURBdKzBmzgudXxQ_LxD5e-hv')",
+      "Bash(python3 -m json.tool)",
+      "Bash(curl -s -X POST https://mcqahavnuwxeiiwsnndz.supabase.co/auth/v1/signup -H 'apikey: sb_publishable_Mdzyg_tURBdKzBmzgudXxQ_LxD5e-hv' -H 'Content-Type: application/json' -d '{}')"
+    ]
+  }
+}

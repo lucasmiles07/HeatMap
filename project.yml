@@ -1,0 +1,92 @@
+name: Heatspot
+options:
+  bundleIdPrefix: com.heatspot
+  deploymentTarget:
+    iOS: "17.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: "5.9"
+    DEVELOPMENT_LANGUAGE: en
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    # Code signing is left to the developer's team. Set DEVELOPMENT_TEAM in
+    # a local xcconfig or in Xcode > Signing & Capabilities.
+    CODE_SIGN_STYLE: Automatic
+    ENABLE_USER_SCRIPT_SANDBOXING: YES
+
+# Swift Package Manager dependencies (Section 3 — locked stack).
+# See README for version notes. Pin to known-good majors; bump in Xcode if needed.
+packages:
+  GoogleMaps:
+    url: https://github.com/googlemaps/ios-maps-sdk
+    from: "9.0.0"
+  GoogleMapsUtils:
+    url: https://github.com/googlemaps/google-maps-ios-utils
+    from: "6.0.0"
+  Supabase:
+    url: https://github.com/supabase/supabase-swift
+    from: "2.0.0"
+
+targets:
+  Heatspot:
+    type: application
+    platform: iOS
+    sources:
+      # The whole Heatspot/ tree. Non-source files (JSON map styles, .xcassets) are
+      # bundled as resources automatically by XcodeGen. The secrets plists are excluded
+      # from this glob and re-added below as explicit resource entries so they're
+      # guaranteed to land in Copy Bundle Resources (the app reads Secrets.plist from
+      # Bundle.main). NOTE: XcodeGen has no separate `resources:` key — resources are
+      # `sources` entries with `buildPhase: resources`.
+      - path: Heatspot
+        excludes:
+          - "**/*.md"
+          - "Config/Secrets.plist"
+          - "Config/Secrets.example.plist"
+      - path: Heatspot/Config/Secrets.example.plist
+        buildPhase: resources
+      # Secrets.plist is git-ignored and may not exist on a fresh clone — `optional`
+      # so `xcodegen generate` never fails when it's absent (app falls back to demo mode).
+      - path: Heatspot/Config/Secrets.plist
+        buildPhase: resources
+        optional: true
+    dependencies:
+      - package: GoogleMaps
+        product: GoogleMaps
+      - package: GoogleMapsUtils
+        product: GoogleMapsUtils
+      - package: Supabase
+        product: Supabase
+    info:
+      path: Heatspot/Resources/Info.plist
+      properties:
+        CFBundleDisplayName: Heatspot
+        UILaunchScreen:
+          UIColorName: ""
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        # Location usage strings: place-level, time-boxed, user-controlled (Section 13).
+        NSLocationWhenInUseUsageDescription: >-
+          Heatspot uses your location only to find the nearest place when you choose to
+          share that you're active, and to center the map. Sharing is place-level (never
+          exact coordinates), time-boxed, and you control it — stop anytime.
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.heatspot.app
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        TARGETED_DEVICE_FAMILY: "1"
+    entitlements:
+      path: Heatspot/Resources/Heatspot.entitlements
+      properties:
+        # Sign in with Apple (Section 13). Requires the capability enabled in your
+        # Apple Developer account for the matching bundle id.
+        com.apple.developer.applesignin:
+          - Default

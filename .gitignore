@@ -1,0 +1,23 @@
+# Secrets — never commit (Section 14)
+Heatspot/Config/Secrets.plist
+.env
+
+# XcodeGen output (regenerate with `xcodegen generate`)
+*.xcodeproj
+*.xcworkspace
+!project.yml
+
+# Xcode / SPM
+.build/
+DerivedData/
+xcuserdata/
+*.xcuserstate
+.swiftpm/
+
+# macOS
+.DS_Store
+
+# Supabase local
+supabase/.branches
+supabase/.temp
+.env.local
