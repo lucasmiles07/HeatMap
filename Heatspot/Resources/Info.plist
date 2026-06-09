@@ -18,12 +18,23 @@
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
 	<string>1.0</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>com.heatspot.app</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>heatspot</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>NSLocationWhenInUseUsageDescription</key>
-	<string>Heatspot uses your location only to find the nearest place when you choose to share that you're active, and to center the map. Sharing is place-level (never exact coordinates), time-boxed, and you control it — stop anytime.</string>
+	<string>Heatspot uses your location to show what is happening near you.</string>
 	<key>UIApplicationSceneManifest</key>
 	<dict>
 		<key>UIApplicationSupportsMultipleScenes</key>

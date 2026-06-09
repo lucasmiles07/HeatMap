@@ -1,26 +1,20 @@
 import CoreLocation
 
-/// Camera defaults. There is **no hardcoded production location** — real users are always
-/// centered on their actual GPS location (CoreLocation is the source of truth). Mercer
-/// Island is used ONLY as a simulator fallback so the map isn't empty while testing.
+/// Camera defaults. Real users are recentered on their actual GPS as soon as it arrives;
+/// before that the map opens on the Seattle / Mercer Island region (never San Francisco).
 enum MapDefaults {
-    /// Zoom used once we have a real user location.
-    static let userZoom: Float = 15
-    /// Zoom shown before any location is known (neutral, zoomed out).
-    static let neutralZoom: Float = 2.5
+    /// Initial region before GPS loads: Mercer Island / Seattle area.
+    static let initialCenter = CLLocationCoordinate2D(latitude: 47.5707, longitude: -122.2221)
+    static let initialZoom: Float = 12.5
+    /// Zoom used once we center on the real user location.
+    static let userZoom: Float = 16
 
     #if targetEnvironment(simulator)
-    /// Simulator-only fallback (Mercer Island). NEVER used on device.
+    /// Simulator fallback when no location is set (Seattle / Mercer Island).
     static let simulatorFallback = CLLocationCoordinate2D(latitude: 47.5707, longitude: -122.2221)
     static let hasSimulatorFallback = true
     #else
-    static let simulatorFallback = CLLocationCoordinate2D(latitude: 0, longitude: 0)
-    static let hasSimulatorFallback = false
+    static let simulatorFallback = CLLocationCoordinate2D(latitude: 47.5707, longitude: -122.2221)
+    static let hasSimulatorFallback = false   // device: always use real GPS
     #endif
-
-    /// Initial camera target before GPS arrives: simulator → fallback; device → neutral.
-    static var initialCenter: CLLocationCoordinate2D {
-        hasSimulatorFallback ? simulatorFallback : CLLocationCoordinate2D(latitude: 20, longitude: 0)
-    }
-    static var initialZoom: Float { hasSimulatorFallback ? userZoom : neutralZoom }
 }

@@ -176,11 +176,57 @@ final class MapViewModel: ObservableObject {
 
     func isMine(_ placeId: UUID) -> Bool { myPlaceIds.contains(placeId) }
 
+    /// My own active contributions at a place (used to show owner actions).
+    func myContributions(at placeId: UUID) -> [Contribution] {
+        myActive.filter { $0.placeId == placeId }
+    }
+
+    // MARK: - Owner: remove / cancel / edit (only your own rows; RLS enforces it)
+
+    /// Remove ALL of my live heat at this place. Only my contributions are deleted — other
+    /// people's heat stays, so the spot only disappears if I was the only contributor.
+    func removeMyHeat(at placeId: UUID) async {
+        let mine = myContributions(at: placeId).filter { $0.kind == .live }
+        guard !mine.isEmpty else { return }
+        do {
+            for c in mine { try await contributions.deleteContribution(c.id) }
+            await refreshAfterWrite()
+            toast = "Your heat was removed"
+        } catch {
+            print("[RemoveHeat] FAILED: \(error)")
+            toast = "Couldn't remove heat: \(error.localizedDescription)"
+        }
+    }
+
+    /// Cancel one of my planned events.
+    func cancelPlan(_ contributionId: UUID) async {
+        do {
+            try await contributions.deleteContribution(contributionId)
+            await refreshAfterWrite()
+            toast = "Plan canceled"
+        } catch {
+            print("[CancelPlan] FAILED: \(error)")
+            toast = "Couldn't cancel: \(error.localizedDescription)"
+        }
+    }
+
+    /// Edit one of my contributions (activity, and for planned the time).
+    func editContribution(_ id: UUID, activity: String, scheduledAt: Date?) async {
+        do {
+            try await contributions.updateContribution(id, activity: activity, scheduledAt: scheduledAt)
+            await refreshAfterWrite()
+            toast = "Updated"
+        } catch {
+            print("[EditHeat] FAILED: \(error)")
+            toast = "Couldn't update: \(error.localizedDescription)"
+        }
+    }
+
+    /// Reuse whatever activity is already happening at the place; no default tag otherwise.
     private func tags(for placeId: UUID) -> [String] {
-        let raw = aggregate(for: placeId)?.dominantTags
+        aggregate(for: placeId)?.dominantTags
             ?? plannedEvents(at: placeId).first?.activityTags
             ?? []
-        return raw.isEmpty ? ["pickup"] : raw
     }
 
     func joinPlace(_ placeId: UUID) async {
@@ -198,9 +244,43 @@ final class MapViewModel: ObservableObject {
         planned = (try? await heat.fetchPlanned(in: bounds)) ?? planned
     }
 
-    // MARK: - Quick heat (one tap, no form)
+    // MARK: - Quick heat (one tap, no form) + instant cancel
 
     @Published var toast: String?
+    /// The contribution id of the user's current quick heat (drives Heat ↔ Cancel Heat).
+    @Published var activeQuickHeatId: UUID?
+    /// After adding quick heat, offer to tag it (optional).
+    @Published var showTagSheet = false
+
+    /// Add/replace the activity tag on the user's current quick heat.
+    func tagQuickHeat(_ tag: String) async {
+        guard let id = activeQuickHeatId, !tag.isEmpty else { return }
+        do {
+            try await contributions.updateContribution(id, activity: tag, scheduledAt: nil)
+            await refreshAfterWrite()
+            toast = "Tagged \(Activity.label(tag))"
+        } catch {
+            print("[TagHeat] FAILED: \(error)")
+            toast = "Couldn't add tag: \(error.localizedDescription)"
+        }
+    }
+
+    /// Tap "Cancel Heat" — remove the contribution instantly, no cooldown afterward.
+    func cancelQuickHeat() async {
+        guard let id = activeQuickHeatId else { return }
+        activeQuickHeatId = nil                       // flip the button back immediately
+        myActive.removeAll { $0.id == id }            // remove the blob instantly (no wait)
+        do {
+            try await contributions.cancelQuickHeat(id)
+            toast = "Heat removed"
+            await refreshAfterWrite()                 // reconcile heat + counts with the server
+        } catch {
+            print("[CancelHeat] FAILED: \(error)")
+            toast = "Couldn't remove heat: \(error.localizedDescription)"
+            activeQuickHeatId = id                     // restore on failure
+            await refreshMine()
+        }
+    }
 
     /// Add heat at the user's REAL GPS coordinate without opening Create. Resolves/creates
     /// the nearest place, inserts a heat contribution (server enforces the 30-min cooldown),
@@ -216,13 +296,14 @@ final class MapViewModel: ObservableObject {
         do {
             let placeId = try await contributions.findOrCreatePlace(
                 name: "Current spot", latitude: coordinate.latitude, longitude: coordinate.longitude)
-            let added = try await contributions.addQuickHeat(
-                placeId: placeId, activity: "pickup",
+            let newId = try await contributions.addQuickHeat(
+                placeId: placeId, activity: "",   // quick heat has NO tag by default
                 latitude: coordinate.latitude, longitude: coordinate.longitude)
-            if added {
-                toast = "🔥 Heat added here"
-                await refreshAfterWrite()   // heat layer + my own spots, in place (no reset)
+            if let newId {
+                activeQuickHeatId = newId           // button becomes "Cancel Heat"
+                await refreshAfterWrite()           // heat layer + my own spots, in place (no reset)
                 focusRequest = MapFocus(coordinate: coordinate, zoom: MapDefaults.userZoom)
+                showTagSheet = true                 // offer to tag what's happening (optional)
             } else {
                 toast = "You already added heat here recently."
             }

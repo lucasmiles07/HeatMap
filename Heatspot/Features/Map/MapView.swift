@@ -16,6 +16,9 @@ struct MapView: View {
     @State private var locStatus: CLAuthorizationStatus = .notDetermined
     @State private var centeredOnUser = false
     @State private var pendingQuickHeat = false
+    @State private var lowAccuracy = false
+    @State private var noActivityDismissed = false
+    @State private var dismissedAt: CLLocation?
 
     private var locationAllowed: Bool { services.auth.currentProfile?.locationVisible ?? true }
     private var canShowUserDot: Bool {
@@ -32,6 +35,8 @@ struct MapView: View {
                 header
                 if locStatus == .denied || locStatus == .restricted {
                     LocationDeniedBanner()
+                } else if lowAccuracy {
+                    InfoBanner(icon: "location.magnifyingglass", text: "Finding more accurate GPS…")
                 } else if !hasSeenHeatTip {
                     HeatTooltip { withAnimation { hasSeenHeatTip = true } }
                         .transition(.move(edge: .top).combined(with: .opacity))
@@ -41,16 +46,22 @@ struct MapView: View {
             .padding(.horizontal, HSSpacing.lg)
             .padding(.top, HSSpacing.sm)
 
-            // Left-side quick Heat button (one tap, no form).
+            // Bottom-LEFT quick Heat button (above the tab bar; mirrors Create on the right).
             VStack {
                 Spacer()
                 HStack {
-                    QuickHeatButton(action: tapQuickHeat)
+                    QuickHeatButton(isActive: vm.activeQuickHeatId != nil) {
+                        if vm.activeQuickHeatId != nil {
+                            Task { await vm.cancelQuickHeat() }
+                        } else {
+                            tapQuickHeat()
+                        }
+                    }
                     Spacer()
                 }
-                Spacer()
             }
             .padding(.leading, HSSpacing.lg)
+            .padding(.bottom, HSSpacing.xl)
 
             // Transient confirmation / cooldown toast.
             if let toast = vm.toast {
@@ -66,10 +77,14 @@ struct MapView: View {
                 .allowsHitTesting(false)
             }
 
-            // Clean empty state when there's no activity (incl. your own) yet.
-            if vm.loaded && vm.redHeat.isEmpty && vm.bluePlanned.isEmpty {
-                NoActivityCard { router.selectedTab = .create }
-                    .padding(.horizontal, HSSpacing.xl)
+            // Clean empty state when there's no activity (incl. your own) yet — dismissible.
+            if vm.loaded && !noActivityDismissed && vm.redHeat.isEmpty && vm.bluePlanned.isEmpty {
+                NoActivityCard(
+                    onCreate: { router.selectedTab = .create },
+                    onClose: { withAnimation { noActivityDismissed = true }
+                               dismissedAt = services.location.lastLocation }
+                )
+                .padding(.horizontal, HSSpacing.xl)
             }
 
             // Bottom-trailing controls: zoom, recenter, and the Create button.
@@ -88,10 +103,23 @@ struct MapView: View {
                 aggregate: vm.aggregate(for: place.id),
                 planned: vm.plannedEvents(at: place.id),
                 youHere: vm.isMine(place.id),
+                myContributions: vm.myContributions(at: place.id),
                 onJoin: { Task { await vm.joinPlace(place.id) } },
-                onToggleInterest: { event in Task { await vm.toggleInterest(event) } }
+                onToggleInterest: { event in Task { await vm.toggleInterest(event) } },
+                onRemoveMyHeat: { Task { await vm.removeMyHeat(at: place.id) } },
+                onCancelPlan: { id in Task { await vm.cancelPlan(id) } },
+                onSaveEdit: { id, activity, date in Task { await vm.editContribution(id, activity: activity, scheduledAt: date) } }
             )
             .presentationDetents([.medium, .large])
+            .presentationDragIndicator(.visible)
+        }
+        // After tapping Heat: optionally tag what's happening.
+        .sheet(isPresented: $vm.showTagSheet) {
+            QuickHeatTagSheet(
+                onSave: { tag in Task { await vm.tagQuickHeat(tag) } },
+                onSkip: {}
+            )
+            .presentationDetents([.height(320)])
             .presentationDragIndicator(.visible)
         }
         .onAppear {
@@ -100,17 +128,23 @@ struct MapView: View {
             mapController.onRecenterWithoutLocation = { startLocation() }
             startLocation()
         }
-        .onDisappear { vm.onDisappear() }
+        .onDisappear { vm.onDisappear(); services.location.stop() }
         // Location-first: react to permission + location updates.
         .onReceive(services.location.$authorizationStatus) { status in
             locStatus = status
             if locationAllowed, status == .authorizedWhenInUse || status == .authorizedAlways {
-                services.location.requestOneShotLocation()
+                services.location.start()
             }
         }
         .onReceive(services.location.$lastLocation) { loc in
             guard let loc, locationAllowed else { return }
             mapController.userLocation = loc.coordinate   // recenter button targets the user
+            lowAccuracy = loc.horizontalAccuracy > 100    // "Finding more accurate GPS…"
+            // Re-allow the empty-state popup if the user moved a significant distance.
+            if noActivityDismissed, let from = dismissedAt, loc.distance(from: from) > 500 {
+                noActivityDismissed = false
+                dismissedAt = nil
+            }
             if pendingQuickHeat {
                 pendingQuickHeat = false
                 Task { await vm.quickHeat(at: loc.coordinate) }
@@ -144,22 +178,33 @@ struct MapView: View {
         guard locationAllowed else { return }
         switch services.location.authorizationStatus {
         case .notDetermined: services.location.requestWhenInUse()
-        case .authorizedWhenInUse, .authorizedAlways: services.location.requestOneShotLocation()
+        case .authorizedWhenInUse, .authorizedAlways: services.location.start() // continuous, precise
         default: break
         }
     }
 
     private func tapQuickHeat() {
-        guard locationAllowed else { vm.toast = "Turn on location to add heat"; return }
+        // 1) If we already have a fix, use it (any accuracy — just drop the heat).
         if let loc = services.location.lastLocation {
             Task { await vm.quickHeat(at: loc.coordinate) }
-        } else if services.location.isAuthorized {
+            return
+        }
+        // 2) No fix yet. On the simulator (no location set) fall back so it always works.
+        if MapDefaults.hasSimulatorFallback {
+            Task { await vm.quickHeat(at: MapDefaults.simulatorFallback) }
+            return
+        }
+        // 3) On device: request a fix and place the heat as soon as it arrives.
+        switch services.location.authorizationStatus {
+        case .authorizedWhenInUse, .authorizedAlways:
             pendingQuickHeat = true
             services.location.requestOneShotLocation()
             vm.toast = "Getting your location…"
-        } else {
+        case .notDetermined:
             pendingQuickHeat = true
             services.location.requestWhenInUse()
+        default:
+            vm.toast = "Turn on location in Settings to add heat"
         }
     }
 
@@ -209,23 +254,113 @@ struct MapView: View {
     }
 }
 
+// MARK: - Tag-your-heat sheet (after tapping Heat)
+
+private struct QuickHeatTagSheet: View {
+    let onSave: (String) -> Void
+    let onSkip: () -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+
+    private var trimmed: String { query.trimmingCharacters(in: .whitespaces) }
+    private var matches: [(value: String, label: String)] {
+        Array(Activity.filtered(query).prefix(10))
+    }
+    private var showCustom: Bool {
+        let q = Activity.normalize(trimmed)
+        return !q.isEmpty && !matches.contains { $0.value == q }
+    }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: HSSpacing.md) {
+                Text("Tag what's happening (optional)")
+                    .font(HSFont.headline()).foregroundStyle(HSColor.textSecondary)
+                HStack(spacing: HSSpacing.sm) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(HSColor.textSecondary)
+                    TextField("Search or type an activity", text: $query)
+                        .autocorrectionDisabled().submitLabel(.done)
+                        .onSubmit { if !trimmed.isEmpty { commit(Activity.normalize(trimmed)) } }
+                }
+                .padding(HSSpacing.md)
+                .background(RoundedRectangle(cornerRadius: HSRadius.chip).fill(HSColor.chipIdle))
+
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: HSSpacing.sm)],
+                              alignment: .leading, spacing: HSSpacing.sm) {
+                        if showCustom {
+                            chip("Use “\(trimmed)”") { commit(Activity.normalize(trimmed)) }
+                        }
+                        ForEach(matches, id: \.value) { item in
+                            chip(item.label) { commit(item.value) }
+                        }
+                    }
+                }
+            }
+            .padding(HSSpacing.lg)
+            .navigationTitle("Your heat").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("Skip") { onSkip(); dismiss() }
+                }
+            }
+        }
+    }
+
+    private func chip(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(HSFont.caption().weight(.medium)).foregroundStyle(HSColor.textPrimary)
+                .padding(.horizontal, HSSpacing.md).padding(.vertical, 7)
+                .background(Capsule().fill(HSColor.chipIdle))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func commit(_ value: String) {
+        guard !value.isEmpty else { return }
+        onSave(value)
+        dismiss()
+    }
+}
+
 // MARK: - Quick heat button (left side)
 
 private struct QuickHeatButton: View {
+    let isActive: Bool   // already contributed → show "Cancel Heat"
     let action: () -> Void
+    private var tint: Color { isActive ? Color(red: 0.62, green: 0.13, blue: 0.18) : HSColor.liveHeat }
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 2) {
-                Image(systemName: "flame.fill").font(.system(size: 22, weight: .bold))
-                Text("Heat").font(.system(size: 11, weight: .semibold))
+            HStack(spacing: 6) {
+                Image(systemName: isActive ? "flame.slash.fill" : "flame.fill")
+                    .font(.system(size: 17, weight: .bold))
+                Text(isActive ? "Cancel Heat" : "Heat").font(HSFont.headline())
             }
             .foregroundStyle(.white)
-            .frame(width: 60, height: 60)
-            .background(Circle().fill(HSColor.liveHeat))
-            .shadow(color: HSColor.liveHeat.opacity(0.5), radius: 10, x: 0, y: 4)
+            .padding(.horizontal, HSSpacing.lg).padding(.vertical, HSSpacing.md)
+            .background(Capsule().fill(tint))
+            .shadow(color: tint.opacity(0.5), radius: 10, x: 0, y: 4)
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("Add heat at my location")
+        .accessibilityLabel(isActive ? "Cancel my heat" : "Add heat at my location")
+    }
+}
+
+// MARK: - Small info banner (e.g. low GPS accuracy)
+
+private struct InfoBanner: View {
+    let icon: String
+    let text: String
+    var body: some View {
+        HStack(spacing: HSSpacing.sm) {
+            Image(systemName: icon).foregroundStyle(HSColor.liveHeat)
+            Text(text).font(HSFont.caption()).foregroundStyle(HSColor.textPrimary)
+            Spacer(minLength: 0)
+        }
+        .padding(HSSpacing.md)
+        .background(RoundedRectangle(cornerRadius: HSRadius.card, style: .continuous).fill(HSColor.surface))
+        .hsSoftShadow()
+        .allowsHitTesting(false)
     }
 }
 
@@ -254,6 +389,7 @@ private struct LocationDeniedBanner: View {
 
 private struct NoActivityCard: View {
     let onCreate: () -> Void
+    let onClose: () -> Void
     var body: some View {
         VStack(spacing: HSSpacing.sm) {
             Text("🔥").font(.system(size: 40))
@@ -272,8 +408,19 @@ private struct NoActivityCard: View {
             .padding(.top, HSSpacing.xs)
         }
         .padding(HSSpacing.xl)
+        .frame(maxWidth: .infinity)
         .background(RoundedRectangle(cornerRadius: HSRadius.card, style: .continuous).fill(HSColor.surface))
         .hsSoftShadow()
+        .overlay(alignment: .topTrailing) {
+            Button(action: onClose) {
+                Image(systemName: "xmark.circle.fill")
+                    .font(.system(size: 26))
+                    .foregroundStyle(HSColor.textTertiary)
+                    .padding(HSSpacing.sm)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss")
+        }
     }
 }
 
@@ -325,7 +472,7 @@ private struct MapControls: View {
             .background(Capsule().fill(HSColor.surface))
             .hsPillShadow()
 
-            // Recenter on Mercer Island.
+            // Recenter on the user's real location (requests it if not known yet).
             Button { controller.recenter() } label: {
                 Image(systemName: "location.fill")
                     .font(.system(size: 16, weight: .semibold))
@@ -335,7 +482,7 @@ private struct MapControls: View {
                     .hsPillShadow()
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Recenter on Mercer Island")
+            .accessibilityLabel("Recenter on my location")
         }
     }
 

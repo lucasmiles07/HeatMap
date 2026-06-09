@@ -2,10 +2,13 @@ import Foundation
 #if canImport(GoogleMaps)
 import GoogleMaps
 #endif
+#if canImport(GooglePlaces)
+import GooglePlaces
+#endif
 
-/// Guarantees `GMSServices.provideAPIKey` runs exactly once, before any `GMSMapView`
-/// is created. Called from both `HeatspotApp.init` (early) and `GoogleMapView.makeUIView`
-/// (defensive) so ordering can never be wrong (Section 12/14).
+/// Guarantees the Google API key is provided to BOTH the Maps and Places SDKs exactly once,
+/// before any map/autocomplete is used. Called from `HeatspotApp.init` and
+/// `GoogleMapView.makeUIView` so ordering can never be wrong (Section 12/14).
 enum MapsBootstrap {
     private static var didProvideKey = false
 
@@ -18,9 +21,12 @@ enum MapsBootstrap {
             return false
         }
         GMSServices.provideAPIKey(key)
+        #if canImport(GooglePlaces)
+        GMSPlacesClient.provideAPIKey(key)   // same key powers Places Autocomplete
+        #endif
         didProvideKey = true
         #if DEBUG
-        print("🗺️ GMSServices key provided (SDK \(GMSServices.sdkVersion())).")
+        print("🗺️ Google Maps + Places key provided (Maps SDK \(GMSServices.sdkVersion())).")
         #endif
         return true
         #else

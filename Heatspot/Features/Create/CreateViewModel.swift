@@ -15,18 +15,13 @@ enum ChosenLocation: Equatable {
     }
 }
 
+/// Create is **plan-only** — it creates future (planned/blue) events. "Happening now" heat
+/// is added with the one-tap Heat button on the map instead.
 @MainActor
 final class CreateViewModel: ObservableObject {
-    enum Mode: String, CaseIterable, Identifiable {
-        case now = "Happening now"
-        case later = "Plan for later"
-        var id: String { rawValue }
-    }
-
-    @Published var mode: Mode = .now
-    @Published var activity: String = "pickup"   // stored value (free-form, Section 18)
+    @Published var activity: String = ""         // stored value (free-form); pick one to enable Plan
     @Published var activityQuery: String = ""    // text in the search/type-in field
-    @Published var date: Date = Date().addingTimeInterval(3600) // default +1h for planned
+    @Published var date: Date = Date().addingTimeInterval(3600) // default +1h
     @Published var chosen: ChosenLocation?
     @Published var locationQuery: String = ""
     @Published var notes: String = ""
@@ -35,22 +30,15 @@ final class CreateViewModel: ObservableObject {
     @Published var lowKey = false
 
     @Published var places: [Place] = []
-    /// The user's real GPS location (fed from CoreLocation). "Happening now" uses this.
-    @Published var currentLocation: CLLocationCoordinate2D?
     @Published var isSubmitting = false
     @Published var didSucceed = false
-    @Published var lastWasPlanned = false
     @Published var createdPlaceId: UUID?
     @Published var errorMessage: String?
 
     private var contributions: ContributionService = SupabaseContributionService()
     private var configured = false
 
-    /// Now → needs real GPS; Later → needs a chosen location.
-    var canConfirm: Bool {
-        guard !activity.isEmpty, !isSubmitting else { return false }
-        return mode == .now ? currentLocation != nil : chosen != nil
-    }
+    var canConfirm: Bool { !activity.isEmpty && chosen != nil && !isSubmitting }
 
     /// Future-only floor for the planned date picker.
     var earliestDate: Date { Date() }
@@ -60,11 +48,9 @@ final class CreateViewModel: ObservableObject {
         self.contributions = contributions
         configured = true
         Task {
+            // Load known places for suggestions. We do NOT pre-select one — the user must
+            // pick/type a location so heat is never created at a stale default place.
             if let loaded = try? await contributions.places(), !loaded.isEmpty { places = loaded }
-            if chosen == nil, let first = places.first {
-                chosen = .existing(first)
-                locationQuery = first.name
-            }
         }
     }
 
@@ -75,41 +61,29 @@ final class CreateViewModel: ObservableObject {
         defer { isSubmitting = false }
 
         do {
-            // Resolve the place id. "Happening now" ALWAYS uses real GPS; "Plan for later"
-            // uses the chosen (current/searched/manual) location.
+            // Resolve the chosen (searched/picked) location to a real place id.
+            guard let chosen else { errorMessage = "Pick a location."; return }
             let placeId: UUID
-            if mode == .now {
-                guard let loc = currentLocation else {
-                    errorMessage = "Enable location to post here now."
-                    return
-                }
-                placeId = try await contributions.findOrCreatePlace(
-                    name: "Current spot", latitude: loc.latitude, longitude: loc.longitude)
-            } else {
-                guard let chosen else { errorMessage = "Pick a location."; return }
-                switch chosen {
-                case .existing(let p): placeId = p.id
-                case .custom(let name, let lat, let lon):
-                    placeId = try await contributions.findOrCreatePlace(name: name, latitude: lat, longitude: lon)
-                }
+            switch chosen {
+            case .existing(let p): placeId = p.id
+            case .custom(let name, let lat, let lon):
+                placeId = try await contributions.findOrCreatePlace(name: name, latitude: lat, longitude: lon)
             }
 
-            let planned = (mode == .later)
             let new = NewContribution(
                 placeId: placeId,
-                kind: planned ? .planned : .live,
+                kind: .planned,
                 activityTags: [activity],
                 label: notes.isEmpty ? nil : String(notes.prefix(40)),
                 notes: notes.isEmpty ? nil : notes,
-                durationMinutes: planned ? nil : 60,
-                scheduledAt: planned ? date : nil,
-                expectedAttendance: planned ? expectedAttendance : nil,
+                durationMinutes: nil,
+                scheduledAt: date,
+                expectedAttendance: expectedAttendance,
                 lowKey: lowKey,
                 visibility: isPublic ? .publicAnon : .closeFriends,
-                threshold: planned ? expectedAttendance : nil
+                threshold: expectedAttendance
             )
             _ = try await contributions.createContribution(new)
-            lastWasPlanned = planned
             createdPlaceId = placeId
             didSucceed = true
         } catch {
@@ -120,7 +94,7 @@ final class CreateViewModel: ObservableObject {
 
     func reset() {
         didSucceed = false
-        activity = "pickup"
+        activity = ""
         activityQuery = ""
         notes = ""
         expectedAttendance = 6

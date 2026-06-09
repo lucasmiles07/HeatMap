@@ -46,9 +46,11 @@ begin
         return false;  -- cooldown: "You already added heat here recently."
     end if;
     insert into public.heat_contributions(user_id, place_id, activity, kind, score_value, lat, lon)
-        values (uid, p_place_id, p_activity, 'quick_heat', 1, p_lat, p_lon);
+        values (uid, p_place_id, nullif(trim(p_activity), ''), 'quick_heat', 1, p_lat, p_lon);
     insert into public.contributions(user_id, place_id, kind, activity_tags, start_at, expires_at, low_key, visibility)
-        values (uid, p_place_id, 'live', array[coalesce(nullif(p_activity,''),'pickup')],
+        values (uid, p_place_id, 'live',
+                case when nullif(trim(p_activity), '') is null then '{}'::text[]
+                     else array[trim(p_activity)] end,   -- no default tag
                 now(), now() + interval '60 minutes', false, 'public_anon');
     return true;
 end; $$;
