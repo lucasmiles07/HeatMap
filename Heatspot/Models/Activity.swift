@@ -5,22 +5,23 @@ import Foundation
 /// suggestions and a consistent display label for any stored value, custom or known.
 enum Activity {
     /// Default suggestions shown in the Activity picker: (stored value, display label).
+    /// Custom typed activities are still allowed; this is just the curated launch list.
     static let suggestions: [(value: String, label: String)] = [
-        // Sports / workouts
-        ("pickup", "Pickup"), ("shooting", "Shooting"), ("6v6", "6v6"), ("lifting", "Lifting"),
-        ("wall_ball", "Wall ball"), ("goalie", "Goalie"), ("speed_work", "Speed work"),
-        ("run", "Run"), ("gym", "Gym"), ("basketball", "Basketball"), ("soccer", "Soccer"),
-        ("tennis", "Tennis"), ("volleyball", "Volleyball"),
-        // Social
-        ("party", "Party"), ("hangout", "Hangout"), ("food", "Food"), ("study_group", "Study group"),
-        ("club_meeting", "Club meeting"), ("game_watch", "Game watch"), ("concert", "Concert"),
-        ("event", "Event"),
-        // Campus / public
-        ("protest", "Protest"), ("rally", "Rally"), ("meeting", "Meeting"),
-        ("fundraiser", "Fundraiser"), ("volunteer", "Volunteer"), ("speaker_event", "Speaker event"),
-        ("school_event", "School event"),
-        // Other
-        ("need_one_more", "Need one more"), ("open_invite", "Open invite"), ("other", "Other")
+        ("basketball", "Basketball"),
+        ("soccer", "Soccer"),
+        ("lacrosse", "Lacrosse"),
+        ("football", "Football"),
+        ("volleyball", "Volleyball"),
+        ("tennis", "Tennis"),
+        ("hiking", "Hiking"),
+        ("surfing", "Surfing"),
+        ("party", "Party"),
+        ("study_group", "Study Group"),
+        ("protest", "Protest"),
+        ("concert", "Concert"),
+        ("business_networking", "Business Networking"),
+        ("tutoring", "Tutoring"),
+        ("other", "Other")
     ]
 
     /// Normalize free-typed text into a stored value (lowercase, trimmed).

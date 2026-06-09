@@ -1,72 +1,20 @@
 import SwiftUI
-import MapKit
 import CoreLocation
 
-/// Wraps `MKLocalSearchCompleter` for live "search as you type" location suggestions,
-/// biased around Mercer Island. Plain ObservableObject (delegate fires on the main thread).
-final class LocationSearchCompleter: NSObject, ObservableObject, MKLocalSearchCompleterDelegate {
-    @Published var results: [MKLocalSearchCompletion] = []
-    private let completer = MKLocalSearchCompleter()
-
-    override init() {
-        super.init()
-        completer.delegate = self
-        completer.resultTypes = [.address, .pointOfInterest]
-        // Simulator-only initial bias; on device we bias to the user's real location below.
-        if MapDefaults.hasSimulatorFallback {
-            setRegion(around: MapDefaults.simulatorFallback)
-        }
-    }
-
-    /// Bias suggestions around a coordinate (the user's real GPS location when available).
-    func setRegion(around center: CLLocationCoordinate2D) {
-        guard CLLocationCoordinate2DIsValid(center),
-              !(center.latitude == 0 && center.longitude == 0) else { return }
-        completer.region = MKCoordinateRegion(
-            center: center, latitudinalMeters: 35_000, longitudinalMeters: 35_000)
-    }
-
-    func update(_ query: String) {
-        let q = query.trimmingCharacters(in: .whitespaces)
-        if q.isEmpty { results = []; return }
-        completer.queryFragment = q
-    }
-
-    func completerDidUpdateResults(_ completer: MKLocalSearchCompleter) {
-        results = Array(completer.results.prefix(6))
-    }
-    func completer(_ completer: MKLocalSearchCompleter, didFailWithError error: Error) {
-        results = []
-    }
-
-    /// Resolve a tapped suggestion to a coordinate.
-    func resolve(_ completion: MKLocalSearchCompletion) async -> (String, CLLocationCoordinate2D)? {
-        let req = MKLocalSearch.Request(completion: completion)
-        guard let item = try? await MKLocalSearch(request: req).start().mapItems.first else { return nil }
-        return (completion.title, item.placemark.coordinate)
-    }
-
-    /// Geocode free-typed text that wasn't picked from suggestions.
-    func geocode(_ text: String) async -> CLLocationCoordinate2D? {
-        try? await CLGeocoder().geocodeAddressString(text).first?.location?.coordinate
-    }
-}
-
-/// "Where" field: a searchable type box with seeded + nearby suggestions, that also
-/// accepts any custom typed location (Section 5/6).
+/// "Where" field: a Google Places–powered search box that resolves a typed place to its
+/// exact coordinate. Seeded "popular spots" appear only as quick picks when empty (Section 5/6).
 struct LocationPicker: View {
     @ObservedObject var vm: CreateViewModel
-    /// The user's real location, used to bias suggestions (nil → SDK/simulator default).
+    /// The user's real location, used to bias suggestions toward them.
     var near: CLLocationCoordinate2D? = nil
-    @StateObject private var search = LocationSearchCompleter()
+    @StateObject private var search = GooglePlacesSearch()
     @FocusState private var focused: Bool
 
     private var trimmed: String { vm.locationQuery.trimmingCharacters(in: .whitespaces) }
 
-    private var seededMatches: [Place] {
-        guard !trimmed.isEmpty else { return Array(vm.places.prefix(6)) }
-        return vm.places.filter { $0.name.localizedCaseInsensitiveContains(trimmed) }.prefix(6).map { $0 }
-    }
+    /// Every location now comes from Google Places (precise). Rough seeded pins are no longer
+    /// offered in the picker so a searched place always lands exactly where it is.
+    private var seededMatches: [Place] { [] }
 
     var body: some View {
         VStack(alignment: .leading, spacing: HSSpacing.sm) {
@@ -76,7 +24,18 @@ struct LocationPicker: View {
                     .focused($focused)
                     .autocorrectionDisabled()
                     .submitLabel(.done)
-                    .onChange(of: vm.locationQuery) { _, q in search.update(q) }
+                    .onChange(of: vm.locationQuery) { _, q in
+                        search.update(q)
+                        // Keep selection in sync with the text — never submit a stale location.
+                        if let chosen = vm.chosen,
+                           chosen.displayName.caseInsensitiveCompare(q.trimmingCharacters(in: .whitespaces)) != .orderedSame {
+                            vm.chosen = nil
+                        }
+                    }
+                    .onChange(of: focused) { _, isFocused in
+                        // If they typed something and tapped away without picking, resolve it.
+                        if !isFocused && vm.chosen == nil && !trimmed.isEmpty { commitFreeText() }
+                    }
                     .onSubmit { commitFreeText() }
                 if !vm.locationQuery.isEmpty {
                     Button { clear() } label: {
@@ -87,10 +46,10 @@ struct LocationPicker: View {
             .padding(HSSpacing.md)
             .background(RoundedRectangle(cornerRadius: HSRadius.chip).fill(HSColor.chipIdle))
 
-            if focused { suggestions }
+            if focused && !trimmed.isEmpty { suggestions }
         }
-        .onAppear { if let near { search.setRegion(around: near) } }
-        .onChange(of: near?.latitude) { _, _ in if let near { search.setRegion(around: near) } }
+        .onAppear { search.setBias(near) }
+        .onChange(of: near?.latitude) { _, _ in search.setBias(near) }
     }
 
     private var suggestions: some View {
@@ -101,8 +60,8 @@ struct LocationPicker: View {
                     select(.existing(place), display: place.name)
                 }
             }
-            // Live nearby suggestions from MapKit.
-            ForEach(search.results, id: \.self) { c in
+            // Precise suggestions from Google Places.
+            ForEach(search.results) { c in
                 row(icon: "mappin.circle", title: c.title, subtitle: c.subtitle.isEmpty ? nil : c.subtitle) {
                     Task {
                         if let (name, coord) = await search.resolve(c) {
@@ -148,20 +107,26 @@ struct LocationPicker: View {
         focused = false
     }
 
-    /// Commit whatever the user typed: a seeded match if it matches, else geocode → custom.
+    /// Commit whatever the user typed — preferring the PRECISE MapKit coordinate.
     private func commitFreeText() {
         guard !trimmed.isEmpty else { return }
-        if let exact = vm.places.first(where: { $0.name.localizedCaseInsensitiveCompare(trimmed) == .orderedSame }) {
-            select(.existing(exact), display: exact.name); return
-        }
         let text = trimmed
         Task {
+            // 1) Precise, region-biased MapKit result (Apple's POI database).
+            if let first = search.results.first, let (name, coord) = await search.resolve(first) {
+                select(.custom(name: name, latitude: coord.latitude, longitude: coord.longitude), display: name)
+                return
+            }
+            // 2) An exact known/popular place (so heat aggregates there).
+            if let exact = vm.places.first(where: { $0.name.localizedCaseInsensitiveCompare(text) == .orderedSame }) {
+                select(.existing(exact), display: exact.name)
+                return
+            }
+            // 3) Geocode fallback.
             if let coord = await search.geocode(text) {
                 select(.custom(name: text, latitude: coord.latitude, longitude: coord.longitude), display: text)
-            } else if let first = search.results.first, let (name, coord) = await search.resolve(first) {
-                select(.custom(name: name, latitude: coord.latitude, longitude: coord.longitude), display: name)
             }
-            // If geocoding fails entirely, leave the field as-is (chosen unchanged).
+            // If nothing resolves, leave chosen nil so the user must pick (Plan stays disabled).
         }
     }
 

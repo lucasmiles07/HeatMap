@@ -1,8 +1,8 @@
 import SwiftUI
 import CoreLocation
 
-/// Create flow (Section 5/6). "Happening now" uses the user's real GPS; "Plan for later"
-/// lets them search/pick any location. Activity, notes, attendance, public/private.
+/// Create flow (Section 5/6) — **plan a future event**. Pick what, when, and where (via
+/// Google Places). Live "happening now" heat is added with the Heat button on the map.
 struct CreateView: View {
     @EnvironmentObject private var services: ServiceContainer
     @EnvironmentObject private var router: AppRouter
@@ -12,29 +12,20 @@ struct CreateView: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: HSSpacing.xl) {
-                    modePicker
-
-                    section("Activity", "What are you doing?") {
-                        ActivityPicker(vm: vm)
+                    section("Activity", "What are you planning?") {
+                        ActivityPicker(vm: vm,
+                                       interests: services.auth.currentProfile?.interests.map(\.rawValue) ?? [])
                     }
 
-                    if vm.mode == .later {
-                        section("When", "Pick any future date & time") {
-                            DatePicker("Starts", selection: $vm.date,
-                                       in: vm.earliestDate...,
-                                       displayedComponents: [.date, .hourAndMinute])
-                                .datePickerStyle(.compact)
-                        }
+                    section("When", "Pick any future date & time") {
+                        DatePicker("Starts", selection: $vm.date,
+                                   in: vm.earliestDate...,
+                                   displayedComponents: [.date, .hourAndMinute])
+                            .datePickerStyle(.compact)
                     }
 
-                    if vm.mode == .now {
-                        section("Where", "Posting at your current location") {
-                            currentLocationRow
-                        }
-                    } else {
-                        section("Where", "Search or type a location") {
-                            LocationPicker(vm: vm, near: services.location.lastLocation?.coordinate)
-                        }
+                    section("Where", "Search a location") {
+                        LocationPicker(vm: vm, near: services.location.lastLocation?.coordinate)
                     }
 
                     section("Notes", "Add a detail (optional)") {
@@ -44,10 +35,8 @@ struct CreateView: View {
                             .background(RoundedRectangle(cornerRadius: HSRadius.chip).fill(HSColor.chipIdle))
                     }
 
-                    if vm.mode == .later {
-                        section("Expected turnout", nil) {
-                            Stepper("~\(vm.expectedAttendance) people", value: $vm.expectedAttendance, in: 2...50)
-                        }
+                    section("Expected turnout", nil) {
+                        Stepper("~\(vm.expectedAttendance) people", value: $vm.expectedAttendance, in: 2...50)
                     }
 
                     visibilityToggle
@@ -56,23 +45,21 @@ struct CreateView: View {
                 .padding(HSSpacing.lg)
                 .padding(.bottom, 90)
             }
-            .navigationTitle("Create")
+            .navigationTitle("Plan something")
             .navigationBarTitleDisplayMode(.inline)
             .safeAreaInset(edge: .bottom) { confirmBar }
         }
         .task {
             vm.configure(contributions: services.contributions)
-            // Make sure we have GPS ready for "Happening now".
+            // Get a fix so the location search can bias to the user.
             if services.location.authorizationStatus == .notDetermined { services.location.requestWhenInUse() }
             else if services.location.isAuthorized { services.location.requestOneShotLocation() }
-            vm.currentLocation = services.location.lastLocation?.coordinate
         }
-        .onReceive(services.location.$lastLocation) { vm.currentLocation = $0?.coordinate }
         .alert("Couldn't create", isPresented: Binding(
             get: { vm.errorMessage != nil }, set: { if !$0 { vm.errorMessage = nil } })) {
             Button("OK") { vm.errorMessage = nil }
         } message: { Text(vm.errorMessage ?? "") }
-        .alert(vm.lastWasPlanned ? "Planned!" : "You're on the map", isPresented: $vm.didSucceed) {
+        .alert("Planned!", isPresented: $vm.didSucceed) {
             Button("View it") {
                 router.focusPlaceId = vm.createdPlaceId   // Map will select + center on it
                 router.selectedTab = .map
@@ -80,39 +67,11 @@ struct CreateView: View {
             }
             Button("Done", role: .cancel) { vm.reset() }
         } message: {
-            Text(successMessage)
+            Text("Your plan at \(vm.chosen?.displayName ?? "your spot") is up. Invite friends to hit the turnout.")
         }
-    }
-
-    private var successMessage: String {
-        if vm.lastWasPlanned {
-            let where_ = vm.chosen?.displayName ?? "your spot"
-            return "Your session at \(where_) is in Planned. Invite friends to hit the turnout."
-        }
-        return "You're on the map at your current location. Tap Heat anytime to keep it alive."
     }
 
     // MARK: - Pieces
-
-    private var modePicker: some View {
-        Picker("Mode", selection: $vm.mode) {
-            ForEach(CreateViewModel.Mode.allCases) { Text($0.rawValue).tag($0) }
-        }
-        .pickerStyle(.segmented)
-    }
-
-    private var currentLocationRow: some View {
-        HStack(spacing: HSSpacing.sm) {
-            Image(systemName: "location.fill").foregroundStyle(HSColor.liveHeat)
-            Text(vm.currentLocation != nil ? "Your current location"
-                                           : "Enable location to post here")
-                .foregroundStyle(vm.currentLocation != nil ? HSColor.textPrimary : HSColor.textSecondary)
-            Spacer()
-        }
-        .font(HSFont.body())
-        .padding(HSSpacing.md)
-        .background(RoundedRectangle(cornerRadius: HSRadius.chip).fill(HSColor.chipIdle))
-    }
 
     private var visibilityToggle: some View {
         Toggle(isOn: $vm.isPublic) {
@@ -139,10 +98,9 @@ struct CreateView: View {
 
     private var confirmBar: some View {
         HSPrimaryButton(
-            title: vm.isSubmitting ? "Posting…"
-                 : (vm.mode == .now ? "I'm here now" : "Plan this"),
+            title: vm.isSubmitting ? "Posting…" : "Plan this",
             isEnabled: vm.canConfirm,
-            tint: vm.mode == .now ? HSColor.liveHeat : HSColor.plannedHeat
+            tint: HSColor.plannedHeat   // planned = blue
         ) {
             Task { await vm.confirm() }
         }

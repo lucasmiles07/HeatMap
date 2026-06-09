@@ -9,11 +9,17 @@ protocol ContributionService: AnyObject {
     func extendContribution(_ id: UUID, byMinutes: Int) async throws
     func toggleInterest(contributionId: UUID) async throws -> Bool
     func myActiveContributions() async throws -> [Contribution]
+    /// Delete one of MY contributions (RLS only permits deleting your own rows).
+    func deleteContribution(_ id: UUID) async throws
+    /// Edit one of MY contributions (activity, and for planned the scheduled time).
+    func updateContribution(_ id: UUID, activity: String, scheduledAt: Date?) async throws
     func places() async throws -> [Place]
     /// Resolve a typed/searched location to a real place id (reuse nearby or create).
     func findOrCreatePlace(name: String, latitude: Double, longitude: Double) async throws -> UUID
-    /// One-tap heat at a place. Returns false if blocked by the 30-min cooldown.
-    func addQuickHeat(placeId: UUID, activity: String, latitude: Double, longitude: Double) async throws -> Bool
+    /// One-tap heat at a place. Returns the new contribution id, or nil if on cooldown.
+    func addQuickHeat(placeId: UUID, activity: String, latitude: Double, longitude: Double) async throws -> UUID?
+    /// Cancel a quick-heat contribution and clear its cooldown (instant undo, no penalty).
+    func cancelQuickHeat(_ contributionId: UUID) async throws
     /// The signed-in user's heat score + contribution stats.
     func myStats() async throws -> UserStats
 }
@@ -61,6 +67,29 @@ final class SupabaseContributionService: ContributionService {
             .execute().value
     }
 
+    func deleteContribution(_ id: UUID) async throws {
+        guard let client = service.client else { throw ServiceError.notConfigured }
+        // RLS `contributions_delete_own` ensures you can only delete your own rows.
+        try await client.from("contributions").delete().eq("id", value: id).execute()
+    }
+
+    func updateContribution(_ id: UUID, activity: String, scheduledAt: Date?) async throws {
+        guard let client = service.client else { throw ServiceError.notConfigured }
+        struct Patch: Encodable {
+            let activity_tags: [String]
+            let scheduled_at: String?
+            let expires_at: String?
+        }
+        let iso = ISO8601DateFormatter()
+        let patch = Patch(
+            activity_tags: [Activity.normalize(activity)],
+            scheduled_at: scheduledAt.map { iso.string(from: $0) },
+            // Keep a planned event alive until 2h past its (new) start time.
+            expires_at: scheduledAt.map { iso.string(from: $0.addingTimeInterval(2 * 3600)) }
+        )
+        try await client.from("contributions").update(patch).eq("id", value: id).execute()
+    }
+
     func places() async throws -> [Place] {
         guard let client = service.client else { return [] }
         return try await client.from("places_with_latlon").select().execute().value
@@ -74,13 +103,19 @@ final class SupabaseContributionService: ContributionService {
             .execute().value
     }
 
-    func addQuickHeat(placeId: UUID, activity: String, latitude: Double, longitude: Double) async throws -> Bool {
+    func addQuickHeat(placeId: UUID, activity: String, latitude: Double, longitude: Double) async throws -> UUID? {
         guard let client = service.client else { throw ServiceError.notConfigured }
         struct P: Encodable { let p_place_id: UUID; let p_activity: String; let p_lat: Double; let p_lon: Double }
-        return try await client.rpc("add_quick_heat",
-                                    params: P(p_place_id: placeId, p_activity: activity,
-                                              p_lat: latitude, p_lon: longitude))
+        let id: UUID? = try await client.rpc("add_quick_heat",
+                                             params: P(p_place_id: placeId, p_activity: activity,
+                                                       p_lat: latitude, p_lon: longitude))
             .execute().value
+        return id
+    }
+
+    func cancelQuickHeat(_ contributionId: UUID) async throws {
+        guard let client = service.client else { throw ServiceError.notConfigured }
+        try await client.rpc("cancel_quick_heat", params: ["p_contribution_id": contributionId]).execute()
     }
 
     func myStats() async throws -> UserStats {

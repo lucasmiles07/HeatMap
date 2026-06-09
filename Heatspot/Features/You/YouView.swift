@@ -124,8 +124,16 @@ struct YouView: View {
 
     // MARK: - Links
 
+    private var inviteText: String {
+        "Add me on Heatspot — see what's happening near you right now. My username: @\(vm.handle). "
+        + "Open in the app: heatspot://add?handle=\(vm.handle)"
+    }
+
     private var links: some View {
         VStack(spacing: HSSpacing.sm) {
+            ShareLink(item: inviteText) {
+                rowLabel("Invite friends", icon: "person.badge.plus", tint: HSColor.liveHeat)
+            }
             NavigationLink {
                 ProfileSettingsView(profile: vm.profile) { Task { await vm.load() } }
             } label: {

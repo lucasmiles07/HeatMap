@@ -104,6 +104,10 @@ struct GoogleMapView: UIViewRepresentable {
         var lastShowUser: Bool?
         var lastLive: [HeatAggregate] = []
         var lastPlanned: [PlannedEvent] = []
+        // Tag/label pills are hidden below this zoom (heat circles always stay visible).
+        // The pills are GMSMarkers, so they're already a fixed screen size at any zoom.
+        private let pillMinZoom: Float = 13
+        private var pillsVisible = true
 
         init(_ parent: GoogleMapView) { self.parent = parent }
 
@@ -125,8 +129,14 @@ struct GoogleMapView: UIViewRepresentable {
                 .map { PillMarker.planned(for: $0) }
 
             pillMarkers = liveMarkers + plannedMarkers
-            // Attach via the parent's coordinator-held map reference.
-            pillMarkers.forEach { $0.map = mapView }
+            // Respect the current zoom: only show labels when zoomed in enough.
+            if let z = mapView?.camera.zoom { pillsVisible = z >= pillMinZoom }
+            applyPillVisibility()
+        }
+
+        /// Show/hide all label pills (live + planned) without touching the heat circles.
+        private func applyPillVisibility() {
+            pillMarkers.forEach { $0.map = pillsVisible ? mapView : nil }
         }
 
         func refreshCreateRings(at coordinate: CLLocationCoordinate2D?, radiusM: Double) {
@@ -149,6 +159,16 @@ struct GoogleMapView: UIViewRepresentable {
         private weak var mapRef: GMSMapView?
         private var mapView: GMSMapView? { mapRef }
         func bind(_ map: GMSMapView) { mapRef = map }
+
+        // Toggle label pills as the user zooms — hidden when zoomed out, back when zoomed in.
+        // Fires continuously during pinch so it feels immediate; heat circles are untouched.
+        func mapView(_ mapView: GMSMapView, didChange position: GMSCameraPosition) {
+            let shouldShow = position.zoom >= pillMinZoom
+            if shouldShow != pillsVisible {
+                pillsVisible = shouldShow
+                applyPillVisibility()
+            }
+        }
 
         func mapView(_ mapView: GMSMapView, didTap marker: GMSMarker) -> Bool {
             switch marker.userData as? PillMarker.MarkerPayload {

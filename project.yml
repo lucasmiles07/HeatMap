@@ -23,6 +23,9 @@ packages:
   GoogleMaps:
     url: https://github.com/googlemaps/ios-maps-sdk
     from: "9.0.0"
+  GooglePlaces:
+    url: https://github.com/googlemaps/ios-places-sdk
+    from: "9.0.0"
   GoogleMapsUtils:
     url: https://github.com/googlemaps/google-maps-ios-utils
     from: "6.0.0"
@@ -56,6 +59,8 @@ targets:
     dependencies:
       - package: GoogleMaps
         product: GoogleMaps
+      - package: GooglePlaces
+        product: GooglePlaces
       - package: GoogleMapsUtils
         product: GoogleMapsUtils
       - package: Supabase
@@ -70,12 +75,14 @@ targets:
           - UIInterfaceOrientationPortrait
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
-        # Location usage strings: place-level, time-boxed, user-controlled (Section 13).
-        NSLocationWhenInUseUsageDescription: >-
-          Heatspot uses your location only to find the nearest place when you choose to
-          share that you're active, and to center the map. Sharing is place-level (never
-          exact coordinates), time-boxed, and you control it — stop anytime.
+        # Location usage string (Section 13).
+        NSLocationWhenInUseUsageDescription: "Heatspot uses your location to show what is happening near you."
         ITSAppUsesNonExemptEncryption: false
+        # Invite deep links: heatspot://add?handle=<username>
+        CFBundleURLTypes:
+          - CFBundleURLName: com.heatspot.app
+            CFBundleURLSchemes:
+              - heatspot
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.heatspot.app
